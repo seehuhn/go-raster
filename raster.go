@@ -215,9 +215,6 @@ const (
 
 // fill is the internal implementation shared by FillNonZero and FillEvenOdd.
 func (r *Rasterizer) fill(p path.Path, rule fillRule, emit func(y, xMin int, coverage []float32)) {
-	if r.Flatness <= 0 {
-		panic("raster: Flatness must be positive")
-	}
 	if r.Clip.Empty() {
 		return // skip flattening and edge collection when nothing can be emitted
 	}

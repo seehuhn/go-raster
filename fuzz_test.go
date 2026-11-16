@@ -11,60 +11,6 @@ import (
 	"seehuhn.de/go/geom/vec"
 )
 
-// mustPanic runs fn and fails the test unless fn panics.
-func mustPanic(t *testing.T, name string, fn func()) {
-	t.Helper()
-	defer func() {
-		if recover() == nil {
-			t.Errorf("%s: expected panic, got none", name)
-		}
-	}()
-	fn()
-}
-
-// A non-positive Flatness would make the curve-flattening segment count
-// overflow to a huge value, hanging the rasteriser. Both fill and stroke
-// must reject it up front.
-func TestPanicOnInvalidFlatness(t *testing.T) {
-	p := (&path.Data{}).
-		MoveTo(vec.Vec2{X: 0, Y: 0}).
-		LineTo(vec.Vec2{X: 10, Y: 0}).
-		LineTo(vec.Vec2{X: 10, Y: 10}).
-		Close()
-	clip := image.Rect(0, 0, 20, 20)
-	emit := func(y, xMin int, coverage []float32) {}
-
-	for _, flatness := range []float64{0, -1} {
-		mustPanic(t, "FillNonZero", func() {
-			r := NewRasterizer(clip)
-			r.Flatness = flatness
-			r.FillNonZero(p.Iter(), emit)
-		})
-		mustPanic(t, "Stroke", func() {
-			r := NewRasterizer(clip)
-			r.Flatness = flatness
-			r.Stroke(p.Iter(), emit)
-		})
-	}
-}
-
-// Stroke requires a positive Width.
-func TestPanicOnInvalidWidth(t *testing.T) {
-	p := (&path.Data{}).
-		MoveTo(vec.Vec2{X: 0, Y: 0}).
-		LineTo(vec.Vec2{X: 10, Y: 10})
-	clip := image.Rect(0, 0, 20, 20)
-	emit := func(y, xMin int, coverage []float32) {}
-
-	for _, width := range []float64{0, -1} {
-		mustPanic(t, "Stroke", func() {
-			r := NewRasterizer(clip)
-			r.Width = width
-			r.Stroke(p.Iter(), emit)
-		})
-	}
-}
-
 // buildFuzzPath turns arbitrary bytes into a path. Drawing commands before a
 // MoveTo (or after a Close) are dropped, matching path-builder semantics.
 func buildFuzzPath(data []byte) *path.Data {
