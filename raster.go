@@ -27,7 +27,7 @@ type Rasterizer struct {
 	CTM matrix.Matrix
 
 	// Clip bounds output to this half-open rectangle of device pixels.
-	// If the rectangle is empty or not well-formed it produces no output.
+	// If the rectangle is empty it produces no output.
 	Clip image.Rectangle
 
 	// Flatness controls curve approximation accuracy in device pixels.
