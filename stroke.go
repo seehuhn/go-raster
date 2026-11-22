@@ -155,29 +155,24 @@ func (r *Rasterizer) flattenPath(p path.Path) {
 			inSubpath = true
 			sawDrawingCmd = false
 
-		case path.CmdLineTo:
+		case path.CmdLineTo, path.CmdQuadTo, path.CmdCubeTo:
+			// a drawing command without a preceding move starts a sub-path
+			// at the current point
 			if !inSubpath {
-				continue
+				subpathStartPt = currentPt
+				subpathStartIdx = len(r.segs)
+				inSubpath = true
 			}
 			sawDrawingCmd = true
-			r.addStrokeSegment(currentPt, pts[0])
-			currentPt = pts[0]
-
-		case path.CmdQuadTo:
-			if !inSubpath {
-				continue
+			switch cmd {
+			case path.CmdLineTo:
+				r.addStrokeSegment(currentPt, pts[0])
+			case path.CmdQuadTo:
+				r.flattenQuadratic(currentPt, pts[0], pts[1], r.addStrokeSegment)
+			case path.CmdCubeTo:
+				r.flattenCubic(currentPt, pts[0], pts[1], pts[2], r.addStrokeSegment)
 			}
-			sawDrawingCmd = true
-			r.flattenQuadratic(currentPt, pts[0], pts[1], r.addStrokeSegment)
-			currentPt = pts[1]
-
-		case path.CmdCubeTo:
-			if !inSubpath {
-				continue
-			}
-			sawDrawingCmd = true
-			r.flattenCubic(currentPt, pts[0], pts[1], pts[2], r.addStrokeSegment)
-			currentPt = pts[2]
+			currentPt = pts[len(pts)-1]
 
 		case path.CmdClose:
 			if inSubpath {

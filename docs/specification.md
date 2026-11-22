@@ -56,9 +56,11 @@ The stroke pipeline receives the path in user space, flattens curves (§5), expa
 
 Both pipelines end by transforming to device space and rasterising. The core rasteriser (§3) always operates on line segments in device coordinates.
 
-### 2.5 Subpath Closing
+### 2.5 Subpaths
 
-Each subpath is implicitly closed. When a MoveTo command starts a new subpath, the rasteriser adds a closing edge from the current point back to the start of the previous subpath (if any). After processing all path commands, the final subpath is also closed. This matches PDF/PostScript semantics where all filled regions are closed shapes.
+A MoveTo command starts a new subpath at the given point. A drawing command (LineTo, QuadTo or CubeTo) without a preceding MoveTo also starts a subpath, at the current point. Before the first command the current point is the origin, and after a Close it is the start of the subpath just closed. This holds for fills and strokes alike, and matches the PDF "h" operator and the PostScript closepath operator.
+
+For fills, each subpath is implicitly closed. When a MoveTo command starts a new subpath, the rasteriser adds a closing edge from the current point back to the start of the previous subpath (if any). After processing all path commands, the final subpath is also closed. This matches PDF/PostScript semantics where all filled regions are closed shapes.
 
 Explicit Close commands have the same effect as an implicit close followed by setting the current point to the subpath start. A path with only MoveTo commands (no drawing operations) produces no edges.
 

@@ -267,6 +267,58 @@ func TestTriangleCoverage(t *testing.T) {
 	}
 }
 
+// TestFillImplicitStart checks that a drawing command without a preceding
+// CmdMoveTo starts a sub-path at the current point, which is the origin at
+// the start of the path and the start of the closed sub-path after a
+// CmdClose, and that this sub-path is closed for filling.
+func TestFillImplicitStart(t *testing.T) {
+	a := vec.Vec2{X: 30, Y: 5}
+	b := vec.Vec2{X: 35, Y: 35}
+	c := vec.Vec2{X: 5, Y: 30}
+	d := vec.Vec2{X: 5, Y: 35}
+	cases := []struct {
+		name               string
+		implicit, explicit *path.Data
+	}{
+		{
+			"at the start",
+			(&path.Data{}).LineTo(a).QuadTo(b, c),
+			(&path.Data{}).MoveTo(vec.Vec2{}).LineTo(a).QuadTo(b, c),
+		},
+		{
+			"after close",
+			(&path.Data{}).MoveTo(c).LineTo(a).Close().CubeTo(b, d, d).MoveTo(b),
+			(&path.Data{}).MoveTo(c).LineTo(a).Close().MoveTo(c).CubeTo(b, d, d),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fill := func(p *path.Data) []float32 {
+				return coverage(func(r *Rasterizer, emit func(y, xMin int, coverage []float32)) {
+					r.FillNonZero(p.Iter(), emit)
+				})
+			}
+			if !slices.Equal(fill(tc.implicit), fill(tc.explicit)) {
+				t.Error("fill differs from the fill with an explicit move")
+			}
+		})
+	}
+}
+
+// coverageSize is the width and height of the images drawn by [coverage].
+const coverageSize = 40
+
+// coverage runs paint on a rasterizer for a coverageSize×coverageSize pixel
+// image and returns the coverage values.
+func coverage(paint func(r *Rasterizer, emit func(y, xMin int, coverage []float32))) []float32 {
+	r := NewRasterizer(image.Rect(0, 0, coverageSize, coverageSize))
+	res := make([]float32, coverageSize*coverageSize)
+	paint(r, func(y, xMin int, cov []float32) {
+		copy(res[y*coverageSize+xMin:], cov)
+	})
+	return res
+}
+
 // clipTestSquare is a square large enough to overhang any clip used below.
 func clipTestSquare() *path.Data {
 	return (&path.Data{}).

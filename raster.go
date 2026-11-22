@@ -264,17 +264,19 @@ func (r *Rasterizer) collectPathEdges(p path.Path) (xMin, xMax, yMin, yMax int, 
 			subpath = current
 			hasSubpath = true
 
-		case path.CmdLineTo:
-			r.addEdge(current, pts[0])
-			current = pts[0]
-
-		case path.CmdQuadTo:
-			r.flattenQuadratic(current, pts[0], pts[1], r.addEdge)
-			current = pts[1]
-
-		case path.CmdCubeTo:
-			r.flattenCubic(current, pts[0], pts[1], pts[2], r.addEdge)
-			current = pts[2]
+		case path.CmdLineTo, path.CmdQuadTo, path.CmdCubeTo:
+			// Without a preceding move, the sub-path starts at the current
+			// point, which subpath already holds.
+			hasSubpath = true
+			switch cmd {
+			case path.CmdLineTo:
+				r.addEdge(current, pts[0])
+			case path.CmdQuadTo:
+				r.flattenQuadratic(current, pts[0], pts[1], r.addEdge)
+			case path.CmdCubeTo:
+				r.flattenCubic(current, pts[0], pts[1], pts[2], r.addEdge)
+			}
+			current = pts[len(pts)-1]
 
 		case path.CmdClose:
 			if current != subpath {

@@ -10,6 +10,7 @@ import (
 	"math/rand"
 	"testing"
 
+	"seehuhn.de/go/geom/matrix"
 	"seehuhn.de/go/geom/path"
 	"seehuhn.de/go/geom/rect"
 	"seehuhn.de/go/geom/vec"
@@ -164,7 +165,7 @@ func TestPolylineStrokeBBoxDashed(t *testing.T) {
 						if !ok {
 							continue
 						}
-						checkStrokeBBoxContains(t, c, bbox)
+						checkBBoxContains(t, c, bbox)
 						if t.Failed() {
 							return
 						}
@@ -186,11 +187,11 @@ func TestPolylineStrokeBBoxDashed(t *testing.T) {
 		dash: []float64{math.Hypot(100, 30), 1000},
 	}
 	bbox, _ := path.PolylineStrokeBBox(c.subpaths, c.closed, c.opt)
-	if !checkStrokeBBoxContains(t, c, bbox) {
+	if !checkBBoxContains(t, c, bbox) {
 		t.Fatalf("%v: no pixels are covered", c)
 	}
 	const tol = bboxReachTol
-	ext, b := strokeBBoxExtent(c, vec.Vec2{X: bbox.LLx + tol, Y: bbox.LLy + tol})
+	ext, b := c.extent(vec.Vec2{X: bbox.LLx + tol, Y: bbox.LLy + tol})
 	if ext.Min.X >= gridLine(b.LLx+tol) {
 		t.Errorf("%v: pixels %v stop short of the left edge of %v", c, ext, b)
 	}
@@ -245,61 +246,69 @@ func checkStrokeBBox(t *testing.T, c *strokeBBoxCase) (drawn bool) {
 
 	bbox, ok := path.PolylineStrokeBBox(c.subpaths, c.closed, c.opt)
 	if !ok {
-		if ext, _ := strokeBBoxExtent(c, vec.Vec2{}); !ext.Empty() {
+		if ext, _ := c.extent(vec.Vec2{}); !ext.Empty() {
 			t.Errorf("%v: no bounding box, but pixels %v are covered", c, ext)
 		}
 		return false
 	}
 
-	if !checkStrokeBBoxContains(t, c, bbox) {
+	if !checkBBoxContains(t, c, bbox) {
 		t.Errorf("%v: bounding box %v, but no pixels are covered", c, bbox)
 		return false
 	}
-
-	// the stroke reaches the box
-	const tol = bboxReachTol
-	hi := vec.Vec2{X: bbox.URx, Y: bbox.URy}
-	lo := vec.Vec2{X: bbox.LLx, Y: bbox.LLy}
-	ext, b := strokeBBoxExtent(c, hi.Sub(vec.Vec2{X: tol, Y: tol}))
-	if ext.Max.X <= gridLine(b.URx-tol) || ext.Max.Y <= gridLine(b.URy-tol) {
-		t.Errorf("%v: pixels %v stop short of the upper edges of %v", c, ext, b)
-	}
-	ext, b = strokeBBoxExtent(c, lo.Add(vec.Vec2{X: tol, Y: tol}))
-	if ext.Min.X >= gridLine(b.LLx+tol) || ext.Min.Y >= gridLine(b.LLy+tol) {
-		t.Errorf("%v: pixels %v stop short of the lower edges of %v", c, ext, b)
-	}
-
+	checkBBoxReaches(t, c, bbox)
 	return true
 }
 
-// checkStrokeBBoxContains checks that the stroke of c stays within bbox, the
-// box of its unshifted polylines, and reports whether it covers any pixels.
-func checkStrokeBBoxContains(t *testing.T, c *strokeBBoxCase, bbox rect.Rect) (drawn bool) {
+// strokeSubject is a path whose stroke is checked against its stroke box.
+type strokeSubject interface {
+	fmt.Stringer
+
+	// extent shifts the path so that the point target lands on a pixel
+	// corner, strokes it, and returns the smallest rectangle of pixels
+	// holding all covered pixels, together with the stroke box of the
+	// shifted path.
+	extent(target vec.Vec2) (image.Rectangle, rect.Rect)
+}
+
+// checkBBoxContains checks that the stroke of s stays within bbox, the box
+// of the unshifted path, and reports whether it covers any pixels.
+func checkBBoxContains(t *testing.T, s strokeSubject, bbox rect.Rect) (drawn bool) {
 	t.Helper()
 
-	ext, b := strokeBBoxExtent(c, vec.Vec2{X: bbox.URx, Y: bbox.URy})
+	ext, b := s.extent(vec.Vec2{X: bbox.URx, Y: bbox.URy})
 	if ext.Empty() {
 		return false
 	}
 	if ext.Max.X > gridLine(b.URx) || ext.Max.Y > gridLine(b.URy) {
-		t.Errorf("%v: pixels %v reach beyond the upper edges of %v", c, ext, b)
+		t.Errorf("%v: pixels %v reach beyond the upper edges of %v", s, ext, b)
 	}
-	ext, b = strokeBBoxExtent(c, vec.Vec2{X: bbox.LLx, Y: bbox.LLy})
+	ext, b = s.extent(vec.Vec2{X: bbox.LLx, Y: bbox.LLy})
 	if ext.Min.X < gridLine(b.LLx) || ext.Min.Y < gridLine(b.LLy) {
-		t.Errorf("%v: pixels %v reach beyond the lower edges of %v", c, ext, b)
+		t.Errorf("%v: pixels %v reach beyond the lower edges of %v", s, ext, b)
 	}
 	return true
 }
 
-// strokeBBoxExtent shifts the polylines of c so that the point target lands
-// on a pixel corner, strokes them, and returns the smallest rectangle of
-// pixels holding all covered pixels, together with the box of the shifted
-// polylines.
-func strokeBBoxExtent(c *strokeBBoxCase, target vec.Vec2) (image.Rectangle, rect.Rect) {
-	// A bound on the stroke which does not rely on the box under test: no
-	// part of it lies further from a vertex than a miter tip or the corner
-	// of a square cap.
-	reach := c.opt.Width/2*max(c.opt.MiterLimit, math.Sqrt2) + 1
+// checkBBoxReaches checks that the stroke of s comes within bboxReachTol of
+// every side of bbox, the box of the unshifted path.
+func checkBBoxReaches(t *testing.T, s strokeSubject, bbox rect.Rect) {
+	t.Helper()
+
+	const tol = bboxReachTol
+	ext, b := s.extent(vec.Vec2{X: bbox.URx - tol, Y: bbox.URy - tol})
+	if ext.Max.X <= gridLine(b.URx-tol) || ext.Max.Y <= gridLine(b.URy-tol) {
+		t.Errorf("%v: pixels %v stop short of the upper edges of %v", s, ext, b)
+	}
+	ext, b = s.extent(vec.Vec2{X: bbox.LLx + tol, Y: bbox.LLy + tol})
+	if ext.Min.X >= gridLine(b.LLx+tol) || ext.Min.Y >= gridLine(b.LLy+tol) {
+		t.Errorf("%v: pixels %v stop short of the lower edges of %v", s, ext, b)
+	}
+}
+
+// extent implements [strokeSubject], with the box of the shifted polylines
+// computed by [path.PolylineStrokeBBox].
+func (c *strokeBBoxCase) extent(target vec.Vec2) (image.Rectangle, rect.Rect) {
 	var vertices rect.Rect
 	for i, pts := range c.subpaths {
 		for j, p := range pts {
@@ -310,46 +319,66 @@ func strokeBBoxExtent(c *strokeBBoxCase, target vec.Vec2) (image.Rectangle, rect
 			}
 		}
 	}
+	return strokeShifted(vertices, c.opt, c.dash, c.phase, target,
+		func(shift vec.Vec2) (path.Path, rect.Rect) {
+			shifted := make([][]vec.Vec2, len(c.subpaths))
+			p := &path.Data{}
+			for i, pts := range c.subpaths {
+				shifted[i] = make([]vec.Vec2, len(pts))
+				for j, q := range pts {
+					shifted[i][j] = q.Add(shift)
+				}
+				p.MoveTo(shifted[i][0])
+				for _, q := range shifted[i][1:] {
+					p.LineTo(q)
+				}
+				if c.closed {
+					p.Close()
+				}
+			}
+			bbox, _ := path.PolylineStrokeBBox(shifted, c.closed, c.opt)
+			return p.Iter(), bbox
+		})
+}
+
+// strokeShifted strokes the path returned by build, which is shifted so
+// that the point target lands on a pixel corner, and returns the smallest
+// rectangle of pixels holding all covered pixels, together with the stroke
+// box which build returns.  The rectangle hull must contain all points of
+// the unshifted path, counting the control points of curves.  The dash
+// pattern and phase are used where opt.Dashed is set.
+func strokeShifted(hull rect.Rect, opt path.StrokeOptions, dash []float64, phase float64,
+	target vec.Vec2, build func(shift vec.Vec2) (path.Path, rect.Rect)) (image.Rectangle, rect.Rect) {
+	// A bound on the stroke which does not rely on the box under test: the
+	// path lies within the hull of its points, and no part of the stroke
+	// lies further from these than a miter tip or the corner of a square
+	// cap.
+	reach := opt.Width/2*max(opt.MiterLimit, math.Sqrt2) + 1
 	const margin = 4
-	base := vec.Vec2{X: margin - vertices.LLx + reach, Y: margin - vertices.LLy + reach}
+	base := vec.Vec2{X: margin - hull.LLx + reach, Y: margin - hull.LLy + reach}
 	shift := vec.Vec2{
 		X: math.Ceil(target.X+base.X) - target.X,
 		Y: math.Ceil(target.Y+base.Y) - target.Y,
 	}
 	clip := image.Rect(0, 0,
-		int(math.Ceil(vertices.Dx()+2*reach))+2*margin+1,
-		int(math.Ceil(vertices.Dy()+2*reach))+2*margin+1)
+		int(math.Ceil(hull.Dx()+2*reach))+2*margin+1,
+		int(math.Ceil(hull.Dy()+2*reach))+2*margin+1)
 
-	shifted := make([][]vec.Vec2, len(c.subpaths))
-	p := &path.Data{}
-	for i, pts := range c.subpaths {
-		shifted[i] = make([]vec.Vec2, len(pts))
-		for j, q := range pts {
-			shifted[i][j] = q.Add(shift)
-		}
-		p.MoveTo(shifted[i][0])
-		for _, q := range shifted[i][1:] {
-			p.LineTo(q)
-		}
-		if c.closed {
-			p.Close()
-		}
-	}
-	bbox, _ := path.PolylineStrokeBBox(shifted, c.closed, c.opt)
+	p, bbox := build(shift)
 
 	r := NewRasterizer(clip)
 	r.Flatness = bboxFlatness
-	r.Width = c.opt.Width
-	r.Cap = c.opt.Cap
-	r.Join = c.opt.Join
-	r.MiterLimit = c.opt.MiterLimit
-	if c.opt.Dashed {
-		r.Dash = c.dash
-		r.DashPhase = c.phase
+	r.Width = opt.Width
+	r.Cap = opt.Cap
+	r.Join = opt.Join
+	r.MiterLimit = opt.MiterLimit
+	if opt.Dashed {
+		r.Dash = dash
+		r.DashPhase = phase
 	}
 
 	var ext image.Rectangle
-	r.Stroke(p.Iter(), func(y, xMin int, coverage []float32) {
+	r.Stroke(p, func(y, xMin int, coverage []float32) {
 		for k, cov := range coverage {
 			if cov > bboxNoise {
 				ext = ext.Union(image.Rect(xMin+k, y, xMin+k+1, y+1))
@@ -363,4 +392,101 @@ func strokeBBoxExtent(c *strokeBBoxCase, target vec.Vec2) (image.Rectangle, rect
 // rounding error of one.
 func gridLine(x float64) int {
 	return int(math.Round(x))
+}
+
+// TestPathStrokeBBox checks the boxes computed by [path.Path.StrokeBBox] for
+// paths with curves against the pixels the rasterizer covers: the stroke
+// stays inside the box, and with round caps and joins it reaches every side.
+func TestPathStrokeBBox(t *testing.T) {
+	const trials = 100
+	for _, closed := range []bool{false, true} {
+		for _, join := range []path.JoinStyle{path.JoinMiter, path.JoinRound, path.JoinBevel} {
+			for _, lineCap := range []path.CapStyle{path.CapButt, path.CapRound, path.CapSquare} {
+				name := fmt.Sprintf("closed=%v/%v/%v", closed, join, lineCap)
+				t.Run(name, func(t *testing.T) {
+					rng := rand.New(rand.NewSource(1))
+					for range trials {
+						c := randomPathStrokeCase(rng, closed, join, lineCap)
+						checkPathStrokeBBox(t, c)
+						if t.Failed() {
+							return
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// pathStrokeCase is a path together with the stroke parameters it is drawn
+// with.
+type pathStrokeCase struct {
+	p   *path.Data
+	opt path.StrokeOptions
+}
+
+func (c *pathStrokeCase) String() string {
+	return fmt.Sprintf("path=%v width=%g cap=%v join=%v miterLimit=%g",
+		*c.p, c.opt.Width, c.opt.Cap, c.opt.Join, c.opt.MiterLimit)
+}
+
+// randomPathStrokeCase returns one or two random sub-paths of lines and
+// cubic curves, with the given stroke style.
+func randomPathStrokeCase(rng *rand.Rand, closed bool, join path.JoinStyle, lineCap path.CapStyle) *pathStrokeCase {
+	limits := []float64{1, 1.5, 2, 4, bboxMaxMiterLimit}
+	c := &pathStrokeCase{
+		p: &path.Data{},
+		opt: path.StrokeOptions{
+			Width:      4 + 26*rng.Float64(),
+			Cap:        lineCap,
+			Join:       join,
+			MiterLimit: limits[rng.Intn(len(limits))],
+		},
+	}
+	pt := func() vec.Vec2 { return vec.Vec2{X: 100 * rng.Float64(), Y: 100 * rng.Float64()} }
+	for range 1 + rng.Intn(2) {
+		c.p.MoveTo(pt())
+		for range 1 + rng.Intn(3) {
+			if rng.Float64() < 0.3 {
+				c.p.LineTo(pt())
+			} else {
+				c.p.CubeTo(pt(), pt(), pt())
+			}
+		}
+		if closed {
+			c.p.Close()
+		}
+	}
+	return c
+}
+
+// checkPathStrokeBBox checks the box for c on all four sides.  The stroke
+// must reach the box only with round caps and joins, where the box is the
+// smallest one containing it.
+func checkPathStrokeBBox(t *testing.T, c *pathStrokeCase) {
+	t.Helper()
+
+	bbox, ok := c.p.Iter().StrokeBBox(c.opt)
+	if !ok {
+		t.Fatalf("%v: no bounding box", c)
+	}
+	if !checkBBoxContains(t, c, bbox) {
+		t.Errorf("%v: bounding box %v, but no pixels are covered", c, bbox)
+		return
+	}
+	if c.opt.Cap == path.CapRound && c.opt.Join == path.JoinRound {
+		checkBBoxReaches(t, c, bbox)
+	}
+}
+
+// extent implements [strokeSubject], with the box of the shifted path
+// computed by [path.Path.StrokeBBox].
+func (c *pathStrokeCase) extent(target vec.Vec2) (image.Rectangle, rect.Rect) {
+	hull, _ := c.p.Iter().BBox()
+	return strokeShifted(hull, c.opt, nil, 0, target,
+		func(shift vec.Vec2) (path.Path, rect.Rect) {
+			shifted := c.p.Iter().Transform(matrix.Translate(shift.X, shift.Y))
+			bbox, _ := shifted.StrokeBBox(c.opt)
+			return shifted, bbox
+		})
 }
