@@ -5,6 +5,7 @@ package raster
 
 import (
 	"math"
+	"math/big"
 
 	"seehuhn.de/go/geom/vec"
 )
@@ -41,14 +42,6 @@ func (r *Rasterizer) addEdge(p0, p1 vec.Vec2) {
 	if dy > -horizontalEdgeThreshold && dy < horizontalEdgeThreshold {
 		return
 	}
-	dxdy := (x1 - x0) / dy
-	if !(math.Abs(dxdy) <= math.MaxFloat64) {
-		// The x span overflows float64 relative to dy, so across the clip's
-		// width the edge rises by far less than one ulp of y: it is
-		// horizontal wherever it can contribute. Dropping it here also keeps
-		// the infinity out of the clipping arithmetic below.
-		return
-	}
 
 	// trim to the clip's vertical extent
 	yLo, yHi := float64(r.Clip.Min.Y), float64(r.Clip.Max.Y)
@@ -57,24 +50,20 @@ func (r *Rasterizer) addEdge(p0, p1 vec.Vec2) {
 			return
 		}
 		if y0 < yLo {
-			x0 += dxdy * (yLo - y0)
-			y0 = yLo
+			x0, y0 = lineAt(y0, x0, y1, x1, yLo), yLo
 		}
 		if y1 > yHi {
-			x1 += dxdy * (yHi - y1)
-			y1 = yHi
+			x1, y1 = lineAt(y0, x0, y1, x1, yHi), yHi
 		}
 	} else {
 		if y0 <= yLo || y1 >= yHi {
 			return
 		}
 		if y1 < yLo {
-			x1 += dxdy * (yLo - y1)
-			y1 = yLo
+			x1, y1 = lineAt(y0, x0, y1, x1, yLo), yLo
 		}
 		if y0 > yHi {
-			x0 += dxdy * (yHi - y0)
-			y0 = yHi
+			x0, y0 = lineAt(y0, x0, y1, x1, yHi), yHi
 		}
 	}
 
@@ -92,8 +81,8 @@ func (r *Rasterizer) addEdge(p0, p1 vec.Vec2) {
 		return
 	}
 	if min(x0, x1) < xLo {
-		// split where the edge enters the clip; dxdy is non-zero here
-		ySplit := y0 + (xLo-x0)/dxdy
+		// split where the edge enters the clip
+		ySplit := lineAt(x0, y0, x1, y1, xLo)
 		if x0 < xLo {
 			r.appendEdge(xLeft, y0, xLeft, ySplit)
 			x0, y0 = xLo, ySplit
@@ -104,7 +93,7 @@ func (r *Rasterizer) addEdge(p0, p1 vec.Vec2) {
 	}
 	if max(x0, x1) > xHi {
 		// drop the part to the right of the clip
-		ySplit := y0 + (xHi-x0)/dxdy
+		ySplit := lineAt(x0, y0, x1, y1, xHi)
 		if x0 > xHi {
 			x0, y0 = xHi, ySplit
 		} else {
@@ -114,16 +103,63 @@ func (r *Rasterizer) addEdge(p0, p1 vec.Vec2) {
 	r.appendEdge(x0, y0, x1, y1)
 }
 
+// exactLimit is the coordinate magnitude up to which the float64 formula of
+// [lineAt] places a point to within a small fraction of a pixel.  Beyond it
+// the point is found in exact arithmetic: there the coordinate wanted can be
+// a small difference of huge ones, which float64 loses.
+const exactLimit = 1 << 32
+
+// lineAt returns the coordinate b at position a on the line through (a0,b0)
+// and (a1,b1), for finite arguments with a0 != a1 and a between a0 and a1.
+// Called with x and y swapped, it gives the x coordinate at a height y.
+//
+// The line is parametrised by the fraction of the way from one end to the
+// other, which lies in [0,1].  Unlike a slope, this fraction neither
+// overflows nor underflows, however steep or flat the line.
+func lineAt(a0, b0, a1, b1, a float64) float64 {
+	if max(math.Abs(a0), math.Abs(b0), math.Abs(a1), math.Abs(b1)) > exactLimit {
+		return exactAt(a0, b0, a1, b1, a)
+	}
+	// evaluated from the closer endpoint, to keep the step short
+	if math.Abs(a-a0) > math.Abs(a-a1) {
+		a0, b0, a1, b1 = a1, b1, a0, b0
+	}
+	return b0 + (a-a0)/(a1-a0)*(b1-b0)
+}
+
+// exactPrec is a big.Float precision which holds x*(y-z) + u*(v-w) exactly
+// for finite float64 values: the bits of such a sum lie between 2^2050 and
+// 2^-2148.
+const exactPrec = 4400
+
+// exactAt returns b0 + (a-a0)*(b1-b0)/(a1-a0), computed exactly and then
+// rounded to float64, for finite arguments with a0 != a1.  For a between a0
+// and a1 the result lies between b0 and b1.
+func exactAt(a0, b0, a1, b1, a float64) float64 {
+	exact := func(x float64) *big.Float {
+		return new(big.Float).SetPrec(exactPrec).SetFloat64(x)
+	}
+	diff := func(x, y float64) *big.Float {
+		d := exact(x)
+		return d.Sub(d, exact(y))
+	}
+
+	// (b0*(a1-a) + b1*(a-a0)) / (a1-a0), with an exact numerator, so that
+	// only the division rounds
+	num := diff(a1, a)
+	num.Mul(num, exact(b0))
+	t := diff(a, a0)
+	num.Add(num, t.Mul(t, exact(b1)))
+	res := new(big.Float).SetPrec(53).Quo(num, diff(a1, a0))
+	f, _ := res.Float64()
+	return f
+}
+
 // appendEdge appends an edge in device coordinates, skipping horizontal
-// edges and edges with a non-finite vertical extent, and grows the bounding
-// box to include it.
+// edges, and grows the bounding box to include it.
 func (r *Rasterizer) appendEdge(x0, y0, x1, y1 float64) {
 	dy := y1 - y0
 	if dy > -horizontalEdgeThreshold && dy < horizontalEdgeThreshold {
-		return
-	}
-	if !(math.Abs(dy) <= math.MaxFloat64) {
-		// a split point in addEdge overflowed; no usable edge is left
 		return
 	}
 	x, ymin, sign := x0, y0, float32(1)

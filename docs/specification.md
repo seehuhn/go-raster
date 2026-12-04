@@ -76,7 +76,7 @@ The part left of the clip is replaced by a vertical edge one pixel left of the c
 
 The part inside the clip is kept unchanged.
 
-One further class of edge is dropped alongside the horizontal edges of §3.2: an edge whose x span overflows relative to its vertical extent, making dx/dy non-finite. Across the width of the clip such an edge rises by far less than one ulp of y, so it is horizontal wherever it could contribute, and keeping it would feed infinities into the splits above.
+The split points are computed from the fraction of the way along the edge, which lies between 0 and 1, and not from the slope dx/dy, which overflows for nearly horizontal edges and underflows for nearly vertical ones. Where a coordinate of the edge exceeds 2³² in magnitude, the split point is computed exactly and rounded only once: a point inside the clip can be a small difference of huge coordinates, and float64 arithmetic loses it.
 
 ---
 

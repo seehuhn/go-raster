@@ -4,6 +4,7 @@
 package raster
 
 import (
+	"fmt"
 	"image"
 	"math"
 	"testing"
@@ -196,9 +197,8 @@ func TestClipConsistency(t *testing.T) {
 }
 
 // TestClipOverflowNoNaN checks that an edge whose device-space x span
-// overflows float64 relative to its vertical extent produces no non-finite
-// edges and no non-finite coverage.  Such an edge makes dx/dy infinite, and
-// the clip splits in addEdge would otherwise divide one infinity by another.
+// overflows float64, although both endpoints are finite, produces no
+// non-finite edges and no non-finite coverage.
 func TestClipOverflowNoNaN(t *testing.T) {
 	// The CTM scales x far enough that the two endpoints below straddle the
 	// float64 range, so their difference overflows while both stay finite.
@@ -238,5 +238,124 @@ func TestClipOverflowNoNaN(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestHugeTriangle checks that a finite path with huge coordinates covers
+// exactly the part of the clip which lies inside the path, here the part
+// below the diagonal y = x.  Where both ends of the diagonal lie far away,
+// its position in the clip is a small difference of huge coordinates.
+func TestHugeTriangle(t *testing.T) {
+	triangles := map[string]func(h float64) []vec.Vec2{
+		"near corner": func(h float64) []vec.Vec2 {
+			return []vec.Vec2{{X: 0, Y: 0}, {X: h, Y: 0}, {X: h, Y: h}}
+		},
+		"far corners": func(h float64) []vec.Vec2 {
+			return []vec.Vec2{{X: -h, Y: -h}, {X: h, Y: -h}, {X: h, Y: h}}
+		},
+	}
+	clips := []image.Rectangle{
+		image.Rect(0, 0, 40, 40),
+		image.Rect(512, 512, 552, 552),
+	}
+	for _, huge := range []float64{1e6, 1e15, 1e300, 1e308} {
+		for triName, triangle := range triangles {
+			for _, clip := range clips {
+				for name, threshold := range thresholds {
+					t.Run(fmt.Sprintf("%g/%s/%v/%s", huge, triName, clip.Min, name), func(t *testing.T) {
+						r := NewRasterizer(clip)
+						r.smallPathThreshold = threshold
+						v := triangle(huge)
+						p := (&path.Data{}).MoveTo(v[0]).LineTo(v[1]).LineTo(v[2]).Close()
+						grid := renderGrid(t, r, func(emit func(int, int, []float32)) {
+							r.FillNonZero(p.Iter(), emit)
+						})
+						// the clip lies on the diagonal, so the grid's own
+						// diagonal is the diagonal y = x
+						for y := range grid {
+							for x := range grid[y] {
+								switch {
+								case x > y && grid[y][x] < 0.99:
+									t.Fatalf("pixel (%d,%d) below the diagonal has coverage %g", x, y, grid[y][x])
+								case x < y && grid[y][x] > 0.01:
+									t.Fatalf("pixel (%d,%d) above the diagonal has coverage %g", x, y, grid[y][x])
+								}
+							}
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+// TestFlatHugeEdge checks that an edge whose slope dx/dy overflows float64
+// keeps its winding contribution.  The top edge of the quadrilateral below
+// runs from y = 10 to y = 11 across the whole float64 range, so inside the
+// clip it lies at y = 10.5, and the part left of the clip carries the
+// winding for 10 <= y < 10.5.
+func TestFlatHugeEdge(t *testing.T) {
+	const h = 1e308
+	p := (&path.Data{}).
+		MoveTo(vec.Vec2{X: -h, Y: 10}).
+		LineTo(vec.Vec2{X: h, Y: 11}).
+		LineTo(vec.Vec2{X: h, Y: 20}).
+		LineTo(vec.Vec2{X: -h, Y: 20}).
+		Close()
+	for name, threshold := range thresholds {
+		t.Run(name, func(t *testing.T) {
+			r := NewRasterizer(image.Rect(0, 0, 40, 40))
+			r.smallPathThreshold = threshold
+			grid := renderGrid(t, r, func(emit func(int, int, []float32)) {
+				r.FillNonZero(p.Iter(), emit)
+			})
+			for y := range grid {
+				want := float32(0)
+				switch {
+				case y == 10:
+					want = 0.5
+				case y > 10 && y < 20:
+					want = 1
+				}
+				for x, got := range grid[y] {
+					if math.Abs(float64(got-want)) > 1e-3 {
+						t.Fatalf("pixel (%d,%d) has coverage %g, want %g", x, y, got, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestSubnormalSlope checks that moving a vertex by a subnormal amount
+// changes no coverage.  Here the left edge of the triangle starts just left
+// of the clip, and its slope dx/dy underflows to zero.
+func TestSubnormalSlope(t *testing.T) {
+	triangle := func(x0 float64) *path.Data {
+		return (&path.Data{}).
+			MoveTo(vec.Vec2{X: x0, Y: 5}).
+			LineTo(vec.Vec2{X: 0, Y: 15}).
+			LineTo(vec.Vec2{X: 20, Y: 15}).
+			Close()
+	}
+	for name, threshold := range thresholds {
+		t.Run(name, func(t *testing.T) {
+			render := func(p *path.Data) [][]float32 {
+				r := NewRasterizer(image.Rect(0, 0, 40, 40))
+				r.smallPathThreshold = threshold
+				return renderGrid(t, r, func(emit func(int, int, []float32)) {
+					r.FillNonZero(p.Iter(), emit)
+				})
+			}
+			want := render(triangle(0))
+			got := render(triangle(-math.SmallestNonzeroFloat64))
+			for y := range want {
+				for x := range want[y] {
+					if math.Abs(float64(got[y][x]-want[y][x])) > 1e-6 {
+						t.Fatalf("pixel (%d,%d) has coverage %g, want %g", x, y, got[y][x], want[y][x])
+					}
+				}
+			}
+		})
 	}
 }
