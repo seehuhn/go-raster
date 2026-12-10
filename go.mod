@@ -4,8 +4,8 @@ go 1.27.2
 
 require (
 	golang.org/x/image v0.44.0
-	seehuhn.de/go/geom v0.8.1-0.20261203232844-c5e366bbf4f7
-	seehuhn.de/go/pdf v0.8.1-0.20261203233227-dd90b8cdaedf
+	seehuhn.de/go/geom v0.8.1-0.20261210131451-6ab05244242c
+	seehuhn.de/go/pdf v0.8.1-0.20261210132659-ce436b3c8ea5
 )
 
 require (

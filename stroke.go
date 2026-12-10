@@ -70,8 +70,13 @@ type strokeSegment struct {
 	A, B vec.Vec2 // endpoints in user space
 	T    vec.Vec2 // unit tangent (A→B direction)
 	N    vec.Vec2 // unit normal (90° CCW from T)
-	Len  float64  // distance from A to B
+	Len  float64  // length along the path, see below
 }
+
+// The length of a segment along the path is normally the distance from A to
+// B.  The segments which stand in for a culled piece of a curve in a dashed
+// stroke share the arc length of the piece instead, which is at most their
+// distance, see addCulledStrokeSegments.
 
 // getSubpathSegments returns the segments for subpath i as a slice into segs.
 func (r *Rasterizer) getSubpathSegments(i int) []strokeSegment {
@@ -136,6 +141,7 @@ func (r *Rasterizer) flattenPath(p path.Path) {
 	r.subpathClosed = r.subpathClosed[:0]
 	r.degeneratePoints = r.degeneratePoints[:0]
 
+	reach := r.strokeReach()
 	var currentPt vec.Vec2
 	var subpathStartPt vec.Vec2
 	subpathStartIdx := 0 // index into flattenedSegs where current subpath starts
@@ -168,9 +174,9 @@ func (r *Rasterizer) flattenPath(p path.Path) {
 			case path.CmdLineTo:
 				r.addStrokeSegment(currentPt, pts[0])
 			case path.CmdQuadTo:
-				r.flattenQuadratic(currentPt, pts[0], pts[1], r.addStrokeSegment)
+				r.flattenCurve(quadToCubic(currentPt, pts[0], pts[1]), reach, r.addStrokeSegment, r.addCulledStrokeSegments)
 			case path.CmdCubeTo:
-				r.flattenCubic(currentPt, pts[0], pts[1], pts[2], r.addStrokeSegment)
+				r.flattenCurve(path.Cubic{currentPt, pts[0], pts[1], pts[2]}, reach, r.addStrokeSegment, r.addCulledStrokeSegments)
 			}
 			currentPt = pts[len(pts)-1]
 

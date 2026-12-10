@@ -196,45 +196,47 @@ Compute the deviation vector in user space, transform it by the CTM's linear par
 
 This approach generates the optimal segment count for any CTM, including non-conformal transformations.
 
-### 5.2 Quadratic Bézier Curves
-
-A quadratic Bézier with control points P0, P1, P2 flattens using Levien's formula.
-
-The maximum error vector in user space is e_user = (P0 − 2×P1 + P2) / 4. Transforming gives e_device = M × e_user.
-
-If ||e_device|| ≤ ε, draw a single line from P0 to P2.
-
-Otherwise, subdividing into n equal parameter intervals divides the error by n². The segment count is therefore n = ceil(sqrt(||e_device|| / ε)).
-
-For a conformal CTM with scale s, this simplifies to n = ceil(sqrt(s × ||e_user|| / ε)).
-
-For a non-conformal CTM, compute ||e_device|| directly. Alternatively, use the maximum singular value σ_max of M as a conservative bound, giving n = ceil(sqrt(σ_max × ||e_user|| / ε)).
-
-The maximum singular value is
+Where a bound for all directions is needed, use the maximum singular value σ_max of M, which no vector's stretch exceeds:
 ```
 σ_max = sqrt((a² + b² + c² + d²) / 2 + sqrt(((a² + b²) - (c² + d²))² / 4 + (a×c + b×d)²))
 ```
 or conservatively σ_max ≤ sqrt(max(a² + b², c² + d²)) × sqrt(2).
 
-Subdivide [0, 1] into n intervals and evaluate at t = i/n for i = 0, 1, ..., n using B(t) = (1−t)²×P0 + 2×(1−t)×t×P1 + t²×P2.
+### 5.2 Quadratic Bézier Curves
+
+A quadratic Bézier with control points P0, P1, P2 flattens as the cubic which traces the same points, with control points P0, (P0 + 2×P1)/3, (2×P1 + P2)/3 and P2 (§5.3). Both second differences of these control points equal e/3, where e = P0 − 2×P1 + P2, so the segment count of §5.3 is n = ceil(sqrt(||M × e|| / (4 × ε))), Levien's count for quadratics.
 
 ### 5.3 Cubic Bézier Curves
 
-A cubic Bézier with control points P0, P1, P2, P3 flattens using Wang's formula, which computes the segment count directly without recursive subdivision.
+A cubic Bézier with control points P0, P1, P2, P3 flattens using Wang's formula, which computes the segment count directly.
 
 The maximum deviation is bounded by the bend at each curve end. Define d1_user = P0 − 2×P1 + P2 and d2_user = P1 − 2×P2 + P3. These measure how far the control polygon deviates from collinearity.
 
 Transform to device space: d1_device = M × d1_user and d2_device = M × d2_user. Let M_dev = max(||d1_device||, ||d2_device||).
 
-If M_dev ≤ ε, one segment suffices. Otherwise, n = ceil(sqrt(3 × M_dev / (4 × ε))).
+If 3 × M_dev / (4 × ε) ≤ 1, one segment suffices. Otherwise, n = ceil(sqrt(3 × M_dev / (4 × ε))), but at most 65536.
 
 For a conformal CTM with scale s, let M_user = max(||d1_user||, ||d2_user||), giving n = ceil(sqrt(3 × s × M_user / (4 × ε))).
 
-For a non-conformal CTM, compute the device-space norms directly, or use σ_max as a bound: n = ceil(sqrt(3 × σ_max × M_user / (4 × ε))).
-
-Subdivide [0, 1] into n intervals and evaluate at t = i/n using B(t) = (1−t)³×P0 + 3×(1−t)²×t×P1 + 3×(1−t)×t²×P2 + t³×P3.
+Subdivide [0, 1] into n intervals and evaluate at t = i/n using B(t) = (1−t)³×P0 + 3×(1−t)²×t×P1 + 3×(1−t)×t²×P2 + t³×P3. The last segment ends exactly at P3.
 
 If all four control points coincide, the curve degenerates to a point. Emit a single segment from P0 to P3; it contributes nothing to coverage.
+
+### 5.4 Curves Larger than the Clip Rectangle
+
+A curve with n ≤ 256 flattens in one pass, as in §5.3. Such a curve, visible on an ordinary canvas, gains little from the treatment below.
+
+A larger curve can be arbitrarily large in device space, since the CTM comes from the input file, and most of it then lies outside the clip rectangle. Flattening it in one pass would spend up to 65536 segments on a single curve, almost all of them invisible. Instead, the curve is halved at t = 1/2 (de Casteljau), recursively, and each piece is treated as follows:
+
+1. If the bounding box of the piece's control points, in device space, lies further than r + 1 pixels outside the clip rectangle, the piece is culled: its control polygon P0, P1, P2, P3 replaces it. The reach r is 0 for fills. For strokes it is how far the outline extends beyond its segments, σ_max × w/2 × k, where w is the line width and k is the largest of 1, the miter limit for miter joins, and √2 for square caps. The extra pixel absorbs rounding.
+2. Otherwise, if the piece needs at most 16 segments (§5.3), it flattens in one pass.
+3. Otherwise it is halved again.
+
+Culling leaves the output inside the clip rectangle unchanged. For a fill, the piece and its control polygon together form closed loops within the convex hull of the control points, which add nothing to the winding number outside the hull. For a stroke, every piece of the outline (§6) lies within the reach of the vertices it is built from, so the outline changes only near the culled piece. Folding decisions (§6.11) at visible joints further along the path can change, within the flatness tolerance.
+
+The work for a curve follows the part of it near the clip rectangle. Two bounds hold for every curve, however the CTM is chosen. A piece is halved at most 52 times, after which the size of a piece is down to the rounding error of its coordinates. A curve gives at most about 65536 segments in total; once that budget is spent, the remaining pieces flatten as single chords.
+
+In a dashed stroke, the dash pattern continues beyond a culled piece, so its length along the path matters (§6.7). The segments of the control polygon then carry the arc length of the piece instead of their own lengths, shared in proportion to them. The arc length comes from five-point Gauss–Legendre quadrature of the curve's speed, halving the piece where the result is not yet accurate to ε / σ_max, with at most 256 halvings for the culled pieces of one curve.
 
 ---
 
@@ -314,7 +316,7 @@ Let d = line_width / 2, M be the CTM's linear part, and ε the flatness toleranc
 
 For a conformal CTM with scale s, the circle remains circular with device radius s × d. The segment count is n = ceil(π / acos(1 − ε / (s × d))).
 
-For a non-conformal CTM, the circle becomes an ellipse. Error is greatest at the major axis ends. Compute the semi-major axis as σ_max × d, where σ_max is M's maximum singular value (§5.2). The segment count is n = ceil(π / acos(1 − ε / (σ_max × d))).
+For a non-conformal CTM, the circle becomes an ellipse. Error is greatest at the major axis ends. Compute the semi-major axis as σ_max × d, where σ_max is M's maximum singular value (§5.1). The segment count is n = ceil(π / acos(1 − ε / (σ_max × d))).
 
 For a full circle, generate n+1 vertices. For i from 0 to n, let angle = 2π × i / n and vertex[i] = centre + (d × cos(angle), d × sin(angle)).
 
@@ -340,7 +342,7 @@ If a corner falls within an on-segment, paint it with the join style. If within 
 
 Whether a dash boundary lies exactly at a corner is decided up to rounding. The boundaries and the corners are both placed by summing lengths, whose rounding errors differ, so a boundary which falls on a corner in exact arithmetic can land on either side of it. A boundary within a small tolerance of a corner is therefore moved onto it. The tolerance is 10⁻⁹ of the subpath's length plus a few units in the last place of its largest coordinate, which covers the rounding of both sums and of the coordinates the segment lengths come from. The same applies at the two ends of a subpath: a dash which only touches an end of a subpath draws nothing, whatever the rounding, while a zero-length dash at an end is painted with the tangent of the segment there.
 
-Arc length along a segment from A to B is ||B − A||. Summing segment lengths gives cumulative arc length. Since dashing follows flattening, this measures length along the polygonal approximation, closely matching true arc length (error is O(ε²)).
+Arc length along a segment from A to B is ||B − A||, except for the segments standing in for a culled piece of a curve, which carry the piece's arc length (§5.4). Summing segment lengths gives cumulative arc length. Since dashing follows flattening, this measures length along the polygonal approximation, closely matching true arc length (error is O(ε²)).
 
 ### 6.8 Cusps
 
@@ -380,7 +382,7 @@ A strip covers consecutive segments with a single polygon: walk forward along th
 
     σ × d × sin²θ ≤ ε,
 
-where σ bounds the CTM's largest singular value (the implementation uses σ_max, §5.2), so the substitution error in device space stays below the flatness tolerance already accepted by curve flattening (§5).
+where σ bounds the CTM's largest singular value (the implementation uses σ_max, §5.1), so the substitution error in device space stays below the flatness tolerance already accepted by curve flattening (§5).
 
 **Winding safety.** The union-of-pieces argument (§6.1) needs each piece to be simple and clockwise, and a strip could violate this only if one of its offset boundaries doubles back. Two further conditions prevent that. First, per joint,
 

@@ -20,32 +20,9 @@ func TestFlattenCubicSegmentCap(t *testing.T) {
 	r := NewRasterizer(image.Rect(0, 0, 100, 100))
 	r.CTM = matrix.Matrix{1e10, 0, 0, 1e10, 0, 0}
 
-	count := 0
-	r.flattenCubic(
-		vec.Vec2{X: 0, Y: 0},
-		vec.Vec2{X: 0, Y: 1},
-		vec.Vec2{X: 1, Y: 0},
-		vec.Vec2{X: 1, Y: 1},
-		func(from, to vec.Vec2) { count++ },
-	)
-	if count > maxFlattenSegments {
+	c := path.Cubic{{X: 0, Y: 0}, {X: 0, Y: 1}, {X: 1, Y: 0}, {X: 1, Y: 1}}
+	if count := countSegments(r, c, 0); count > maxFlattenSegments {
 		t.Errorf("cubic flattened into %d segments, want <= %d", count, maxFlattenSegments)
-	}
-}
-
-func TestFlattenQuadraticSegmentCap(t *testing.T) {
-	r := NewRasterizer(image.Rect(0, 0, 100, 100))
-	r.CTM = matrix.Matrix{1e10, 0, 0, 1e10, 0, 0}
-
-	count := 0
-	r.flattenQuadratic(
-		vec.Vec2{X: 0, Y: 0},
-		vec.Vec2{X: 0, Y: 1},
-		vec.Vec2{X: 1, Y: 0},
-		func(from, to vec.Vec2) { count++ },
-	)
-	if count > maxFlattenSegments {
-		t.Errorf("quadratic flattened into %d segments, want <= %d", count, maxFlattenSegments)
 	}
 }
 
@@ -67,15 +44,8 @@ func TestFlattenNormalScaleUnaffected(t *testing.T) {
 	r := NewRasterizer(image.Rect(0, 0, 100, 100))
 	r.CTM = matrix.Identity
 
-	count := 0
-	r.flattenCubic(
-		vec.Vec2{X: 0, Y: 0},
-		vec.Vec2{X: 0, Y: 50},
-		vec.Vec2{X: 50, Y: 0},
-		vec.Vec2{X: 50, Y: 50},
-		func(from, to vec.Vec2) { count++ },
-	)
-	if count == 0 || count > 1000 {
+	c := path.Cubic{{X: 0, Y: 0}, {X: 0, Y: 50}, {X: 50, Y: 0}, {X: 50, Y: 50}}
+	if count := countSegments(r, c, 0); count == 0 || count > 1000 {
 		t.Errorf("cubic at scale 1 flattened into %d segments, want a small positive number", count)
 	}
 }

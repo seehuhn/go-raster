@@ -91,6 +91,10 @@ type Rasterizer struct {
 	dashedClosed      []bool          // whether each dashed subpath is closed
 	dashCum           []float64       // arc length at each vertex of the subpath being dashed
 
+	// arcBudget is the number of halvings still allowed for measuring the
+	// culled pieces of the curve being flattened, see flattenCurve.
+	arcBudget int
+
 	// ctmSigmaMax is the largest singular value of CTM's linear part,
 	// computed once per Stroke call and used to bound device-space scaling
 	// for join folding and arc segment counts.
@@ -119,75 +123,6 @@ func (r *Rasterizer) transformLinear(v vec.Vec2) vec.Vec2 {
 	return vec.Vec2{
 		X: r.CTM[0]*v.X + r.CTM[2]*v.Y,
 		Y: r.CTM[1]*v.X + r.CTM[3]*v.Y,
-	}
-}
-
-// flattenQuadratic flattens a quadratic Bézier and calls emit for each line segment.
-// p0 is the start point (current point), p1 is control, p2 is endpoint.
-// All points are in user space; CTM-aware tolerance checking is used.
-func (r *Rasterizer) flattenQuadratic(p0, p1, p2 vec.Vec2, emit func(from, to vec.Vec2)) {
-	// Compute error vector: e = (P0 - 2*P1 + P2) / 4
-	e := p0.Sub(p1.Mul(2)).Add(p2).Mul(0.25)
-
-	// Transform to device space
-	eDev := r.transformLinear(e)
-
-	// Compute segment count
-	n := 1
-	errDev := eDev.Length()
-	if errDev > r.Flatness {
-		// cap before the int conversion so an extreme CTM cannot overflow it
-		n = int(min(math.Ceil(math.Sqrt(errDev/r.Flatness)), maxFlattenSegments))
-	}
-
-	// Evaluate curve at n+1 points and emit segments
-	prev := p0
-	for i := 1; i <= n; i++ {
-		t := float64(i) / float64(n)
-		// B(t) = (1-t)²P0 + 2(1-t)tP1 + t²P2
-		omt := 1 - t
-		pt := p0.Mul(omt * omt).Add(p1.Mul(2 * omt * t)).Add(p2.Mul(t * t))
-		emit(prev, pt)
-		prev = pt
-	}
-}
-
-// flattenCubic flattens a cubic Bézier and calls emit for each line segment.
-// p0 is start, p1/p2 are controls, p3 is endpoint. All in user space.
-func (r *Rasterizer) flattenCubic(p0, p1, p2, p3 vec.Vec2, emit func(from, to vec.Vec2)) {
-	// Compute deviation vectors
-	d1 := p0.Sub(p1.Mul(2)).Add(p2) // P0 - 2*P1 + P2
-	d2 := p1.Sub(p2.Mul(2)).Add(p3) // P1 - 2*P2 + P3
-
-	// Transform to device space
-	d1Dev := r.transformLinear(d1)
-	d2Dev := r.transformLinear(d2)
-
-	// Compute segment count using Wang's formula
-	mDev := max(d1Dev.Length(), d2Dev.Length())
-	n := 1
-	if mDev > 0 {
-		// n = ceil(sqrt(3 * mDev / (4 * ε)))
-		nFloat := math.Sqrt(3 * mDev / (4 * r.Flatness))
-		if nFloat > 1 {
-			// cap before the int conversion so an extreme CTM cannot overflow it
-			n = int(min(math.Ceil(nFloat), maxFlattenSegments))
-		}
-	}
-
-	// Evaluate curve at n+1 points and emit segments
-	prev := p0
-	for i := 1; i <= n; i++ {
-		t := float64(i) / float64(n)
-		// B(t) = (1-t)³P0 + 3(1-t)²tP1 + 3(1-t)t²P2 + t³P3
-		omt := 1 - t
-		omt2 := omt * omt
-		omt3 := omt2 * omt
-		t2 := t * t
-		t3 := t2 * t
-		pt := p0.Mul(omt3).Add(p1.Mul(3 * omt2 * t)).Add(p2.Mul(3 * omt * t2)).Add(p3.Mul(t3))
-		emit(prev, pt)
-		prev = pt
 	}
 }
 
@@ -272,9 +207,9 @@ func (r *Rasterizer) collectPathEdges(p path.Path) (xMin, xMax, yMin, yMax int, 
 			case path.CmdLineTo:
 				r.addEdge(current, pts[0])
 			case path.CmdQuadTo:
-				r.flattenQuadratic(current, pts[0], pts[1], r.addEdge)
+				r.flattenCurve(quadToCubic(current, pts[0], pts[1]), 0, r.addEdge, r.addControlPolygonEdges)
 			case path.CmdCubeTo:
-				r.flattenCubic(current, pts[0], pts[1], pts[2], r.addEdge)
+				r.flattenCurve(path.Cubic{current, pts[0], pts[1], pts[2]}, 0, r.addEdge, r.addControlPolygonEdges)
 			}
 			current = pts[len(pts)-1]
 
@@ -633,6 +568,34 @@ const (
 	// It stops an attacker-controlled CTM scale from driving the count out of
 	// range and hanging the rasterizer.
 	maxFlattenSegments = 1 << 16
+
+	// directFlattenSegments is the largest number of segments for which a
+	// curve is cut at equal parameter steps in one pass.  Curves which need
+	// more are halved, and the pieces away from the clip rectangle are
+	// culled.  Below this size, which a curve visible on an ordinary canvas
+	// rarely exceeds, culling would save little.
+	directFlattenSegments = 256
+
+	// leafFlattenSegments is the number of segments below which a piece of a
+	// halved curve is cut at equal parameter steps instead of being halved
+	// further.
+	leafFlattenSegments = 16
+
+	// maxSubdivisionDepth bounds how often a curve is halved.  Beyond this
+	// many halvings, the size of a piece is down to the rounding error of
+	// its coordinates.
+	maxSubdivisionDepth = 52
+
+	// cullMargin is the distance, in device pixels, by which a piece of a
+	// curve must clear the clip rectangle, beyond the reach of its marks,
+	// before it is culled.  It absorbs the rounding of the coordinates.
+	cullMargin = 1
+
+	// maxArcLengthNodes bounds the halvings spent on measuring the culled
+	// pieces of one curve in a dashed stroke, and maxArcLengthDepth the
+	// halvings of a single piece.
+	maxArcLengthNodes = 256
+	maxArcLengthDepth = 24
 
 	// maxDashSegments bounds the number of dash pieces a single subpath is
 	// split into. A pattern fine enough to exceed this is sub-pixel on any
