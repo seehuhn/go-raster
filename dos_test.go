@@ -90,50 +90,64 @@ func TestStrokeExtremeCTM(t *testing.T) {
 	}
 }
 
-// An attacker-controlled dash array must not split a path into an unbounded
-// number of pieces; a pattern that fine is rendered solid instead.
+// An attacker-controlled dash array must not hang the rasterizer: a pattern
+// too fine to dash within the budget is stroked solid instead.
 
 func TestDashSegmentCap(t *testing.T) {
 	p := path.Data{}
-	p.MoveTo(vec.Vec2{X: 0, Y: 0})
-	p.LineTo(vec.Vec2{X: 1e6, Y: 0})
+	p.MoveTo(vec.Vec2{X: 0, Y: 50})
+	p.LineTo(vec.Vec2{X: 1e6, Y: 50})
 
 	r := NewRasterizer(image.Rect(0, 0, 100, 100))
-	r.Width = 1
+	r.Width = 4
 	r.Dash = []float64{0.001}
-	// must complete without hanging
-	r.Stroke(p.Iter(), func(y, xMin int, coverage []float32) {})
+	row := strokeRow(r, &p, 50)
 
-	if len(r.dashedSegs) > maxDashSegments {
-		t.Errorf("dashing produced %d segments, want <= %d", len(r.dashedSegs), maxDashSegments)
+	for x, c := range row {
+		if c < 0.99 {
+			t.Fatalf("coverage at x=%d is %g, want a solid stroke", x, c)
+		}
 	}
 }
 
-// A pattern dominated by zero-length elements has a tiny total length but many
-// elements per period; the piece count must still be bounded by the elements
-// consumed, not by the smallest positive element alone.
+// A pattern dominated by zero-length elements has a short period but many
+// elements per period; the budget must count the elements, not the periods.
 
 func TestDashZeroPaddedCap(t *testing.T) {
 	dash := make([]float64, 1000)
 	dash[0] = 5
-	// 999 trailing zeros: minDash would be 5, but each period emits ~500 dots
+	dash[1] = 5
+	// 998 trailing zeros: 1000 elements in every 10 units of length
 
 	p := path.Data{}
-	p.MoveTo(vec.Vec2{X: 0, Y: 0})
-	p.LineTo(vec.Vec2{X: 327000, Y: 0})
+	p.MoveTo(vec.Vec2{X: 0, Y: 50})
+	p.LineTo(vec.Vec2{X: 1e6, Y: 50})
 
-	r := NewRasterizer(image.Rect(0, 0, 100, 100))
-	r.Width = 1
+	r := NewRasterizer(image.Rect(0, 0, 1000, 100))
+	r.Width = 4
 	r.Dash = dash
-	// must complete without hanging
-	r.Stroke(p.Iter(), func(y, xMin int, coverage []float32) {})
+	row := strokeRow(r, &p, 50)
 
-	if len(r.dashedSegs) > maxDashSegments {
-		t.Errorf("dashing produced %d segments, want <= %d", len(r.dashedSegs), maxDashSegments)
+	// dashed, x = 7 would lie in a gap
+	if row == nil || row[2] < 0.99 || row[7] < 0.99 {
+		t.Fatalf("pattern beyond the budget not stroked solid: %v", row[:10])
 	}
 }
 
-// The cap must not collapse an ordinary dash pattern into a solid stroke.
+// strokeRow strokes p and returns the coverage of row y of the clip
+// rectangle, or nil if nothing is painted there.
+func strokeRow(r *Rasterizer, p *path.Data, y int) []float32 {
+	var row []float32
+	r.Stroke(p.Iter(), func(yy, xMin int, coverage []float32) {
+		if yy == y {
+			row = make([]float32, r.Clip.Dx())
+			copy(row[xMin-r.Clip.Min.X:], coverage)
+		}
+	})
+	return row
+}
+
+// The budget must not collapse an ordinary dash pattern into a solid stroke.
 
 func TestDashNormalUnaffected(t *testing.T) {
 	p := path.Data{}
@@ -150,23 +164,43 @@ func TestDashNormalUnaffected(t *testing.T) {
 	}
 }
 
-// A long path with a sparse pattern produces many dashes but few pieces; the
-// cap must not mistake its length for fineness and collapse it to solid.
+// A long path with a coarse pattern must be dashed near the clip rectangle:
+// the budget must not mistake its length for fineness and collapse it to solid.
 
 func TestDashLongSparseUnaffected(t *testing.T) {
 	p := path.Data{}
-	p.MoveTo(vec.Vec2{X: 0, Y: 0})
-	p.LineTo(vec.Vec2{X: 70000, Y: 0})
+	p.MoveTo(vec.Vec2{X: 0, Y: 50})
+	p.LineTo(vec.Vec2{X: 70000, Y: 50})
 
 	r := NewRasterizer(image.Rect(0, 0, 100, 100))
-	r.Width = 1
-	r.Dash = []float64{1, 99} // ~700 dashes, far below the cap
-	r.Stroke(p.Iter(), func(y, xMin int, coverage []float32) {})
+	r.Width = 4
+	r.Dash = []float64{10, 90}
+	row := strokeRow(r, &p, 50)
 
-	if len(r.dashedSegsOffsets) <= 1 {
-		t.Errorf("long sparse dash pattern collapsed to %d dashes, want many", len(r.dashedSegsOffsets))
+	// the dash covers [0, 10), the gap [10, 100)
+	if row == nil || row[5] < 0.99 || row[50] > 0.01 || row[95] > 0.01 {
+		t.Fatalf("no dash pattern on the centre row: %v", row)
 	}
-	if len(r.dashedSegs) > maxDashSegments {
-		t.Errorf("dashing produced %d segments, want <= %d", len(r.dashedSegs), maxDashSegments)
+}
+
+// A dashed path far longer than maxDashSegments dash periods, of which only a
+// short stretch passes the clip rectangle, must be dashed within the budget
+// rather than drawn solid.
+
+func TestDashLongPathBudget(t *testing.T) {
+	p := path.Data{}
+	p.MoveTo(vec.Vec2{X: -1e7, Y: 50})
+	p.LineTo(vec.Vec2{X: 1e7, Y: 50})
+
+	r := NewRasterizer(image.Rect(0, 0, 100, 100))
+	r.Width = 4
+	r.Dash = []float64{5, 5}
+	row := strokeRow(r, &p, 50)
+
+	// the dashes cover [10k, 10k+5), the gaps [10k+5, 10k+10)
+	for x := 0; x < 100; x += 10 {
+		if row == nil || row[x+2] < 0.99 || row[x+7] > 0.01 {
+			t.Fatalf("no dash pattern on the centre row: %v", row)
+		}
 	}
 }

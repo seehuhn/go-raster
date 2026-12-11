@@ -326,7 +326,7 @@ For an arc spanning angle θ, let segments = ceil(n × θ / (2π)). For i from 0
 
 ### 6.7 Dash Patterns
 
-A dash pattern [d0, d1, d2, ...] specifies alternating on/off lengths in user-space units. The elements must not all be zero. The dash phase offsets into the pattern.
+A dash pattern [d0, d1, d2, ...] specifies alternating on/off lengths in user-space units. The elements must be finite and non-negative, not all zero, and their sum must be finite. The dash phase, a finite number, offsets into the pattern.
 
 If the array has odd length, double it first. Pattern [3] becomes [3, 3]; pattern [2, 1, 4] becomes [2, 1, 4, 2, 1, 4].
 
@@ -343,6 +343,10 @@ If a corner falls within an on-segment, paint it with the join style. If within 
 Whether a dash boundary lies exactly at a corner is decided up to rounding. The boundaries and the corners are both placed by summing lengths, whose rounding errors differ, so a boundary which falls on a corner in exact arithmetic can land on either side of it. A boundary within a small tolerance of a corner is therefore moved onto it. The tolerance is 10⁻⁹ of the subpath's length plus a few units in the last place of its largest coordinate, which covers the rounding of both sums and of the coordinates the segment lengths come from. The same applies at the two ends of a subpath: a dash which only touches an end of a subpath draws nothing, whatever the rounding, while a zero-length dash at an end is painted with the tangent of the segment there.
 
 Arc length along a segment from A to B is ||B − A||, except for the segments standing in for a culled piece of a curve, which carry the piece's arc length (§5.4). Summing segment lengths gives cumulative arc length. Since dashing follows flattening, this measures length along the polygonal approximation, closely matching true arc length (error is O(ε²)).
+
+Only the parts of a subpath whose marks can reach the clip rectangle are dashed. These are the points of its segments which lie in the clip rectangle grown by r + 1 device pixels, with the reach r of §5.4; a segment whose device coordinates are not finite counts as near in whole. Near parts less than twice the snapping tolerance apart are merged. The pattern is not walked across the parts in between: at the start s of each near part, the pattern element at arc length s − tol is found directly, from (s − tol + phase) mod L and the element starts within one period. Rounding therefore does not accumulate across the skipped stretches, and up to rounding the dash boundaries inside the clip rectangle do not depend on where it lies. A dash which runs out of a near part is cut there, at a point whose marks cannot reach the clip rectangle. The cut can shorten the piece next to a visible joint, so folding decisions (§6.11) there can change, within the flatness tolerance. Two dashes of a closed subpath are joined at its start point only if the near parts reach both arc length 0 and the total length.
+
+The work for a subpath is bounded by the number of pattern elements visited, at most 65536. Once that budget is spent, the dashes found so far are discarded and the subpath is stroked solid, with caps rather than a closing join if it is closed. Within the near parts of a straight line crossing a 4096 × 4096 clip rectangle once, this happens only where the pattern elements average about a tenth of a pixel. The budget also ends the walk where adding a dash length to a large arc length makes no progress through rounding.
 
 ### 6.8 Cusps
 

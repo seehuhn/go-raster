@@ -535,11 +535,19 @@ func (r *Rasterizer) addSquare(center vec.Vec2, T vec.Vec2, d float64) {
 // there from the segment after it, and a zero-length dash there from the
 // segment before it.
 //
+// Only the parts of a subpath whose marks can reach the clip rectangle are
+// dashed, see nearRanges.  The pattern is skipped across the other parts by
+// arc length, so up to rounding the dash boundaries inside the clip
+// rectangle do not depend on where it lies.  A dash which leaves and re-enters these parts is cut
+// where it leaves them.  The cut can shorten the piece next to a visible
+// joint and so change whether that joint is folded, within the flatness
+// tolerance.
+//
 // A dash is closed only if it covers a whole closed subpath.  A dash which
 // runs into the start point of a closed subpath is merged with a dash
 // running on from it into one open dash, joined at the start point.
 func (r *Rasterizer) applyDashPattern() {
-	// Clear output buffers (preserving capacity)
+	// clear output buffers, keeping their capacity
 	r.dashedSegs = r.dashedSegs[:0]
 	r.dashedSegsOffsets = r.dashedSegsOffsets[:0]
 	r.dashedClosed = r.dashedClosed[:0]
@@ -547,25 +555,30 @@ func (r *Rasterizer) applyDashPattern() {
 	dash := r.Dash
 	dashLen := len(dash)
 
-	// Compute total pattern length (doubled for odd-length patterns)
-	rawSum := 0.0
-	for _, d := range dash {
-		rawSum += d
-	}
-	patternLen := rawSum
+	// the elements of one period, with odd-length patterns repeated
+	numElems := dashLen
 	if dashLen%2 == 1 {
-		patternLen *= 2
+		numElems *= 2
 	}
-	if patternLen <= 0 {
+	starts := r.dashStarts[:0]
+	patternLen := 0.0
+	for i := range numElems {
+		starts = append(starts, patternLen)
+		patternLen += dash[i%dashLen]
+	}
+	r.dashStarts = starts
+	if !(patternLen > 0) {
 		return // no dashing
 	}
 
-	// Normalize phase to [0, patternLen)
+	// phase, normalized to [0, patternLen)
 	phase := r.DashPhase
 	phase = math.Mod(phase, patternLen)
 	if phase < 0 {
 		phase += patternLen
 	}
+
+	margin := r.strokeReach() + cullMargin
 
 	numSubpaths := len(r.segsOffsets)
 	for spIdx := range numSubpaths {
@@ -586,22 +599,6 @@ func (r *Rasterizer) applyDashPattern() {
 		r.dashCum = cum
 		total := cum[n]
 
-		// guard against a pathologically fine dash pattern: splitting this
-		// subpath into more than maxDashSegments pieces would be sub-pixel on
-		// any reasonable canvas, so stroke it solid instead of hanging. The dash
-		// loop consumes one element per piece, so the piece count is
-		// total/patternLen periods times the elements per period; dividing
-		// by the un-doubled sum folds in the odd-length doubling of patternLen.
-		// A closed subpath taken down this path gets caps rather than a closing
-		// join, but only in this invisible regime.
-		if total*float64(dashLen)/rawSum > float64(maxDashSegments) {
-			dashStart := len(r.dashedSegs)
-			r.dashedSegs = append(r.dashedSegs, segments...)
-			r.dashedSegsOffsets = append(r.dashedSegsOffsets, dashStart)
-			r.dashedClosed = append(r.dashedClosed, closed)
-			continue
-		}
-
 		// The vertex positions also carry the rounding of the coordinates
 		// they are computed from, which scales with the coordinates rather
 		// than with the length of the subpath.
@@ -619,44 +616,80 @@ func (r *Rasterizer) applyDashPattern() {
 			return best
 		}
 
+		ranges := r.nearRanges(segments, cum, margin, tol)
+
 		// indices into dashedSegsOffsets of the dashes running on from the
 		// start point and on to the end point, or -1
 		firstDash, lastDash := -1, -1
 
-		pos := -phase // start of the current pattern element
-		for i := 0; pos <= total+tol; i++ {
-			end := pos + dash[i%dashLen]
-			on := i%2 == 0 // even elements are "on"
-			a, b := snap(pos), snap(end)
-			pos = end
-			if !on || b < 0 || a > total {
-				continue
-			}
+		segsStart, dashesStart := len(r.dashedSegs), len(r.dashedSegsOffsets)
+		budget := maxDashSegments
+	rangeLoop:
+		for j := 0; j < len(ranges); j += 2 {
+			s0, s1 := ranges[j], ranges[j+1]
 
-			if a == b {
-				r.addZeroLengthDash(segments, cum, a, closed)
-				continue
+			// the pattern element at s0-tol, and its start
+			x := s0 - tol
+			rem := math.Mod(x+phase, patternLen)
+			if rem < 0 {
+				rem += patternLen
 			}
-			lo, hi := max(a, 0), min(b, total)
-			if lo >= hi {
-				continue // touches the subpath only at an end point
+			i, found := slices.BinarySearch(starts, rem)
+			if !found {
+				i = max(i-1, 0)
 			}
+			pos := x - (rem - starts[i])
 
-			start := len(r.dashedSegs)
-			r.appendDashPieces(segments, cum, lo, hi)
-			if len(r.dashedSegs) == start {
-				// too short for any piece to survive
-				r.addZeroLengthDash(segments, cum, lo, closed)
-				continue
+			for ; pos <= s1+tol; i = (i + 1) % numElems {
+				budget--
+				if budget < 0 {
+					break rangeLoop
+				}
+				end := pos + dash[i%dashLen]
+				on := i%2 == 0 // even elements are "on"
+				a, b := snap(pos), snap(end)
+				pos = end
+				if !on || b < 0 || a > total {
+					continue
+				}
+
+				if a == b {
+					if a >= s0 && a <= s1 {
+						r.addZeroLengthDash(segments, cum, a, closed)
+					}
+					continue
+				}
+				lo, hi := max(a, s0), min(b, s1)
+				if lo >= hi {
+					continue // touches the range only at an end point
+				}
+
+				start := len(r.dashedSegs)
+				r.appendDashPieces(segments, cum, lo, hi)
+				if len(r.dashedSegs) == start {
+					// too short for any piece to survive
+					r.addZeroLengthDash(segments, cum, lo, closed)
+					continue
+				}
+				if lo <= 0 && firstDash < 0 {
+					firstDash = len(r.dashedSegsOffsets)
+				}
+				if hi >= total {
+					lastDash = len(r.dashedSegsOffsets)
+				}
+				r.dashedSegsOffsets = append(r.dashedSegsOffsets, start)
+				r.dashedClosed = append(r.dashedClosed, false)
 			}
-			if a <= 0 && firstDash < 0 {
-				firstDash = len(r.dashedSegsOffsets)
-			}
-			if b >= total {
-				lastDash = len(r.dashedSegsOffsets)
-			}
-			r.dashedSegsOffsets = append(r.dashedSegsOffsets, start)
-			r.dashedClosed = append(r.dashedClosed, false)
+		}
+
+		if budget < 0 {
+			// The dash pattern is too fine to dash the subpath within the
+			// budget, see maxDashSegments.  A closed subpath taken down this
+			// path gets caps rather than a closing join.
+			r.dashedSegs = append(r.dashedSegs[:segsStart], segments...)
+			r.dashedSegsOffsets = append(r.dashedSegsOffsets[:dashesStart], segsStart)
+			r.dashedClosed = append(r.dashedClosed[:dashesStart], closed)
+			continue
 		}
 
 		if !closed || firstDash < 0 || lastDash < 0 {
@@ -690,6 +723,70 @@ func (r *Rasterizer) applyDashPattern() {
 		r.dashedSegsOffsets = slices.Delete(r.dashedSegsOffsets, lastDash, lastDash+1)
 		r.dashedClosed = slices.Delete(r.dashedClosed, lastDash, lastDash+1)
 	}
+}
+
+// nearRanges returns the parts of a subpath whose marks can reach the clip
+// rectangle, as pairs of arc lengths in increasing order, where cum holds
+// the arc length at each vertex.  These are the points of the segments which
+// lie in the clip rectangle grown by margin device pixels; the marks of a
+// piece of the stroke lie within strokeReach of the piece.  Ranges less than
+// 2*tol apart are merged.  A segment whose device coordinates are not
+// finite is kept whole.
+func (r *Rasterizer) nearRanges(segments []strokeSegment, cum []float64, margin, tol float64) []float64 {
+	xMin, xMax := float64(r.Clip.Min.X)-margin, float64(r.Clip.Max.X)+margin
+	yMin, yMax := float64(r.Clip.Min.Y)-margin, float64(r.Clip.Max.Y)+margin
+
+	ranges := r.dashRanges[:0]
+	for k := range segments {
+		seg := &segments[k]
+		p, q := r.CTM.Apply(seg.A), r.CTM.Apply(seg.B)
+		d := q.Sub(p)
+
+		// Liang-Barsky clipping of the segment, as p + t*d for t in [t0, t1]
+		t0, t1 := 0.0, 1.0
+		if isFinite(p.X) && isFinite(p.Y) && isFinite(d.X) && isFinite(d.Y) {
+			// keep the part where den*t <= num
+			bound := func(den, num float64) {
+				switch {
+				case den == 0:
+					if num < 0 {
+						t0, t1 = 1, 0
+					}
+				case den > 0:
+					t1 = min(t1, num/den)
+				default:
+					t0 = max(t0, num/den)
+				}
+			}
+			bound(-d.X, p.X-xMin)
+			bound(d.X, xMax-p.X)
+			bound(-d.Y, p.Y-yMin)
+			bound(d.Y, yMax-p.Y)
+			if !(t0 < t1) {
+				continue
+			}
+		}
+
+		s0, s1 := cum[k], cum[k+1]
+		if t0 > 0 {
+			s0 += t0 * seg.Len
+		}
+		if t1 < 1 {
+			s1 = cum[k] + t1*seg.Len
+		}
+		if len(ranges) > 0 && s0 <= ranges[len(ranges)-1]+2*tol {
+			ranges[len(ranges)-1] = s1
+		} else {
+			ranges = append(ranges, s0, s1)
+		}
+	}
+	r.dashRanges = ranges
+	return ranges
+}
+
+// isFinite reports whether x is neither infinite nor NaN.
+func isFinite(x float64) bool {
+	return !math.IsInf(x, 0) && !math.IsNaN(x)
 }
 
 // appendDashPieces appends the parts of the segments between arc lengths lo

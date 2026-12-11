@@ -305,3 +305,237 @@ func TestDashClosedMergeWithTrailingDot(t *testing.T) {
 
 	compareGrids(t, want, got)
 }
+
+// TestDashLongPathLargeScale checks a dashed line far longer than the clip
+// rectangle, at a scale where every dash is many pixels long.  The pixels at
+// the centre of each dash must be painted and those at the centre of each
+// gap must be blank, wherever along the line the clip rectangle lies.
+func TestDashLongPathLargeScale(t *testing.T) {
+	const (
+		scale  = 225
+		length = 100000
+		x0     = 50000.3 // user x at the left edge of the clip rectangle
+		width  = 0.2
+	)
+	type dashCase struct {
+		name  string
+		cap   path.CapStyle
+		dash  []float64
+		phase float64
+		on    [][2]float64 // dashes within one period, relative to its start
+	}
+	cases := []dashCase{
+		{name: "even", dash: []float64{0.5, 0.5}, on: [][2]float64{{0, 0.5}}},
+		{name: "odd", dash: []float64{0.3}, on: [][2]float64{{0, 0.3}}},
+		{name: "phase", dash: []float64{0.2, 0.3, 0.1, 0.4}, phase: 0.35,
+			on: [][2]float64{{0, 0.2}, {0.5, 0.6}}},
+		{name: "dots", cap: path.CapRound, dash: []float64{0, 0.5}, on: [][2]float64{{0, 0}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewRasterizer(image.Rect(0, 0, 512, 512))
+			r.CTM = matrix.Matrix{scale, 0, 0, scale, -scale * x0, 256}
+			r.Width = width
+			r.Cap = tc.cap
+			r.Dash = tc.dash
+			r.DashPhase = tc.phase
+			p := (&path.Data{}).MoveTo(vec.Vec2{}).LineTo(vec.Vec2{X: length})
+			grid := renderGrid(t, r, func(emit func(int, int, []float32)) { r.Stroke(p.Iter(), emit) })
+
+			period := 0.0
+			for _, d := range tc.dash {
+				period += d
+			}
+			if len(tc.dash)%2 == 1 {
+				period *= 2
+			}
+			// device x of user x, and the coverage of the pixel there on the
+			// centre line
+			coverage := func(x float64) float32 {
+				px := int(math.Floor((x - x0) * scale))
+				return grid[256][px]
+			}
+			visible := func(x float64) bool {
+				px := (x - x0) * scale
+				return px >= 0 && px < 512
+			}
+
+			dashes, gaps := 0, 0
+			first := math.Floor((x0+tc.phase)/period) - 1
+			for k := first; k*period-tc.phase < x0+512.0/scale; k++ {
+				start := k*period - tc.phase
+				for i, d := range tc.on {
+					// centre of the dash, and centre of the gap after it
+					mid := start + (d[0]+d[1])/2
+					nextOn := period + tc.on[0][0]
+					if i+1 < len(tc.on) {
+						nextOn = tc.on[i+1][0]
+					}
+					gapMid := start + (d[1]+nextOn)/2
+					if visible(mid) {
+						dashes++
+						if c := coverage(mid); c < 0.99 {
+							t.Errorf("dash centre at x=%g: coverage %g, want 1", mid, c)
+						}
+					}
+					if visible(gapMid) {
+						gaps++
+						if c := coverage(gapMid); c > 0.01 {
+							t.Errorf("gap centre at x=%g: coverage %g, want 0", gapMid, c)
+						}
+					}
+				}
+			}
+			if dashes < 2 || gaps < 2 {
+				t.Fatalf("only %d dashes and %d gaps checked", dashes, gaps)
+			}
+		})
+	}
+}
+
+// longDashedPath returns a path which runs in from far away, turns a few
+// corners and follows a large curve through the region around the origin,
+// and runs out again.  Its total length far exceeds maxDashSegments dash
+// periods of 0.5.
+func longDashedPath() *path.Data {
+	p := &path.Data{}
+	p.MoveTo(vec.Vec2{X: -20000, Y: 1})
+	p.LineTo(vec.Vec2{X: 0.5, Y: 1})
+	p.LineTo(vec.Vec2{X: 1.5, Y: 3})
+	p.LineTo(vec.Vec2{X: 2.5, Y: 0.5})
+	p.LineTo(vec.Vec2{X: 4, Y: 2.5})
+	// a curve much larger than the clip rectangles, passing through them
+	p.CubeTo(vec.Vec2{X: 1000, Y: 1500}, vec.Vec2{X: -1000, Y: 1500}, vec.Vec2{X: 6, Y: 4})
+	p.LineTo(vec.Vec2{X: 8, Y: 1})
+	p.LineTo(vec.Vec2{X: 20000, Y: 20000})
+	return p
+}
+
+// TestDashClipIndependence checks that the dashes inside the clip rectangle
+// do not depend on where the clip rectangle lies: two overlapping clip
+// rectangles and a large one agree on their overlap.
+func TestDashClipIndependence(t *testing.T) {
+	p := longDashedPath()
+	setup := func(clip image.Rectangle) *Rasterizer {
+		r := NewRasterizer(clip)
+		r.CTM = matrix.Matrix{50, 0, 0, 50, 20, 20}
+		r.Width = 0.1
+		r.Cap = path.CapRound
+		r.Join = path.JoinMiter
+		r.MiterLimit = 4
+		r.Dash = []float64{0.3, 0.2}
+		r.DashPhase = 0.1
+		return r
+	}
+	render := func(clip image.Rectangle, dashed bool) [][]float32 {
+		r := setup(clip)
+		if !dashed {
+			r.Dash = nil
+		}
+		return renderGrid(t, r, func(emit func(int, int, []float32)) { r.Stroke(p.Iter(), emit) })
+	}
+
+	clips := []image.Rectangle{
+		image.Rect(0, 0, 300, 200),
+		image.Rect(150, 50, 450, 300),
+		image.Rect(-200, -200, 700, 600),
+	}
+	grids := make([][][]float32, len(clips))
+	for i, c := range clips {
+		grids[i] = render(c, true)
+	}
+	solid := render(clips[0], false)
+
+	overlap := clips[0].Intersect(clips[1])
+	for i := range clips {
+		for j := i + 1; j < len(clips); j++ {
+			for y := overlap.Min.Y; y < overlap.Max.Y; y++ {
+				for x := overlap.Min.X; x < overlap.Max.X; x++ {
+					a := grids[i][y-clips[i].Min.Y][x-clips[i].Min.X]
+					b := grids[j][y-clips[j].Min.Y][x-clips[j].Min.X]
+					if math.Abs(float64(a-b)) > 1e-5 {
+						t.Fatalf("pixel (%d,%d): coverage %g in clip %v, %g in clip %v",
+							x, y, a, clips[i], b, clips[j])
+					}
+				}
+			}
+		}
+	}
+
+	// the overlap must show dashes and gaps, not a solid stroke
+	dashes, gaps := 0, 0
+	for y := overlap.Min.Y; y < overlap.Max.Y; y++ {
+		for x := overlap.Min.X; x < overlap.Max.X; x++ {
+			if solid[y-clips[0].Min.Y][x-clips[0].Min.X] < 0.99 {
+				continue
+			}
+			switch c := grids[0][y-clips[0].Min.Y][x-clips[0].Min.X]; {
+			case c > 0.99:
+				dashes++
+			case c == 0:
+				gaps++
+			}
+		}
+	}
+	if dashes == 0 || gaps == 0 {
+		t.Fatalf("found %d pixels of dashes and %d of gaps in the overlap", dashes, gaps)
+	}
+}
+
+// TestDashMatchesShortPath checks that the dashes of a long path inside the
+// clip rectangle are those of the visible part of the path alone, dashed
+// with the phase it has along the long path.  This covers a closed subpath
+// whose start point lies inside the clip rectangle, where the last dash runs
+// on into the first, and one whose start point lies far away.
+func TestDashMatchesShortPath(t *testing.T) {
+	const (
+		// The square's side, long enough to exceed maxDashSegments.  Where
+		// the closed subpath starts at the corner, 4*side must be a multiple
+		// of the pattern length, so that the pattern runs on unchanged
+		// through the start point and the short reference path can stand in
+		// with an adjusted phase.
+		side  = 5000
+		delta = 1.37 // the length of the visible part on either side of the corner
+		phase = 0.13
+	)
+	setup := func() *Rasterizer {
+		r := NewRasterizer(image.Rect(-60, -60, 100, 100))
+		r.CTM = matrix.Matrix{100, 0, 0, 100, 0, 0}
+		r.Width = 0.1
+		r.Cap = path.CapSquare
+		r.Join = path.JoinRound
+		r.Dash = []float64{0.3, 0.2}
+		return r
+	}
+
+	// the corner at the origin, from the y axis onto the x axis
+	ref := (&path.Data{}).MoveTo(vec.Vec2{Y: delta}).LineTo(vec.Vec2{}).LineTo(vec.Vec2{X: delta})
+
+	cases := []struct {
+		name   string
+		path   *path.Data
+		corner float64 // arc length of the corner at the origin
+	}{
+		{"closed, start at corner", (&path.Data{}).MoveTo(vec.Vec2{}).
+			LineTo(vec.Vec2{X: side}).LineTo(vec.Vec2{X: side, Y: side}).
+			LineTo(vec.Vec2{Y: side}).Close(), 4 * side},
+		{"closed, start far away", (&path.Data{}).MoveTo(vec.Vec2{X: side}).
+			LineTo(vec.Vec2{X: side, Y: side}).LineTo(vec.Vec2{Y: side}).
+			LineTo(vec.Vec2{}).Close(), 3 * side},
+		{"open", (&path.Data{}).MoveTo(vec.Vec2{Y: 2 * side}).
+			LineTo(vec.Vec2{}).LineTo(vec.Vec2{X: 2 * side}), 2 * side},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := setup()
+			r.DashPhase = phase
+			got := renderGrid(t, r, func(emit func(int, int, []float32)) { r.Stroke(tc.path.Iter(), emit) })
+
+			r = setup()
+			r.DashPhase = phase + tc.corner - delta
+			want := renderGrid(t, r, func(emit func(int, int, []float32)) { r.Stroke(ref.Iter(), emit) })
+
+			compareGrids(t, want, got)
+		})
+	}
+}

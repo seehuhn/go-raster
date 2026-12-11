@@ -48,12 +48,13 @@ type Rasterizer struct {
 	MiterLimit float64
 
 	// Dash specifies alternating on/off lengths in user-space units.
-	// All elements must be non-negative, and at least one must be positive.
+	// All elements must be finite and non-negative, at least one must be
+	// positive, and their sum must be finite.
 	// Nil means solid (no dashing).
 	Dash []float64
 
 	// DashPhase offsets into the dash pattern in user-space units.
-	// Can be any value (positive, negative, or zero).
+	// Can be any finite value (positive, negative, or zero).
 	DashPhase float64
 
 	// smallPathThreshold is the maximum bounding box area (in pixels) for
@@ -90,6 +91,8 @@ type Rasterizer struct {
 	dashedSegsOffsets []int           // start index of each dashed subpath
 	dashedClosed      []bool          // whether each dashed subpath is closed
 	dashCum           []float64       // arc length at each vertex of the subpath being dashed
+	dashStarts        []float64       // start of each dash pattern element within a period
+	dashRanges        []float64       // arc length intervals of the subpath near the clip, in pairs
 
 	// arcBudget is the number of halvings still allowed for measuring the
 	// culled pieces of the curve being flattened, see flattenCurve.
@@ -597,12 +600,16 @@ const (
 	maxArcLengthNodes = 256
 	maxArcLengthDepth = 24
 
-	// maxDashSegments bounds the number of dash pieces a single subpath is
-	// split into. A pattern fine enough to exceed this is sub-pixel on any
-	// reasonable canvas (the piece count is independent of the CTM), so the
-	// ceiling cannot affect legitimate output; it stops an attacker-controlled
-	// dash array from driving the dash loop out of range and hanging the
-	// rasterizer.
+	// maxDashSegments bounds the number of dash pattern elements visited
+	// for a single subpath.  Only the parts of a subpath whose marks can
+	// reach the clip rectangle are dashed, so a straight line which crosses
+	// the clip rectangle once reaches the bound only where its pattern
+	// elements average about a tenth of a pixel, for a clip rectangle of 4096
+	// by 4096 pixels.  A subpath which runs a long way inside the clip
+	// rectangle or crosses it many times, or a stroke much wider than the
+	// clip rectangle, can reach it with coarser dashes.  The subpath is then
+	// stroked solid.  The bound stops an attacker-controlled dash array
+	// from hanging the rasterizer.
 	maxDashSegments = 1 << 16
 
 	// dashSnapTolerance is how close, relative to the length of the subpath,

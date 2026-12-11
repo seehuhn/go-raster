@@ -359,3 +359,31 @@ func TestSubnormalSlope(t *testing.T) {
 		})
 	}
 }
+
+// TestStrokeOnClipEdgeLeavingRight checks a stroke whose centre line runs
+// along the top edge of the clip and whose end cap leaves the clip on the
+// right.  The part of the cap's edge inside the clip is too short to count,
+// but the stroke still covers the clip up to its right edge.
+func TestStrokeOnClipEdgeLeavingRight(t *testing.T) {
+	for name, threshold := range thresholds {
+		t.Run(name, func(t *testing.T) {
+			r := NewRasterizer(image.Rect(0, 0, 90, 114))
+			r.smallPathThreshold = threshold
+			r.CTM = matrix.Matrix{3, 3.8, 9, 5.7, -90, -114}
+			r.Width = 1
+			var p path.Data
+			p.MoveTo(vec.Vec2{X: 0, Y: 20})
+			p.LineTo(vec.Vec2{X: 30, Y: 0})
+			grid := renderGrid(t, r, func(emit func(y, xMin int, cov []float32)) {
+				r.Stroke(p.Iter(), emit)
+			})
+
+			// the stroke covers device y in [0, 3.4] for x from 5 to 85
+			for _, x := range []int{10, 45, 80} {
+				if c := grid[1][x]; c < 0.999 {
+					t.Errorf("coverage at (%d, 1) = %g, want 1", x, c)
+				}
+			}
+		})
+	}
+}

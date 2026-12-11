@@ -92,11 +92,15 @@ func (r *Rasterizer) addEdge(p0, p1 vec.Vec2) {
 		}
 	}
 	if max(x0, x1) > xHi {
-		// drop the part to the right of the clip
+		// Drop the part to the right of the clip.  Like an edge dropped
+		// whole, it still bounds the filled region on the right: the part
+		// kept can be too short to become an edge of its own.
 		ySplit := lineAt(x0, y0, x1, y1, xHi)
 		if x0 > xHi {
+			r.growBBox(xHi, xHi, y0, ySplit)
 			x0, y0 = xHi, ySplit
 		} else {
+			r.growBBox(xHi, xHi, ySplit, y1)
 			x1, y1 = xHi, ySplit
 		}
 	}
