@@ -19,13 +19,8 @@ type edge struct {
 }
 
 // addEdge transforms an edge from user space to device space, clips it to
-// the clip rectangle, and appends the result to the edge list.
-//
-// Clipping bounds every later stage by the clip size, whatever the input
-// coordinates: the edge is trimmed to the clip's vertical extent, the part
-// to the right of the clip is dropped (it contributes to no pixel inside
-// the clip), and the part to the left is replaced by a vertical edge one
-// pixel left of the clip, which carries the same winding contribution.
+// the clip half-planes, if any, and to the clip rectangle, and appends the
+// result to the edge list.
 func (r *Rasterizer) addEdge(p0, p1 vec.Vec2) {
 	x0 := r.CTM[0]*p0.X + r.CTM[2]*p0.Y + r.CTM[4]
 	y0 := r.CTM[1]*p0.X + r.CTM[3]*p0.Y + r.CTM[5]
@@ -38,6 +33,22 @@ func (r *Rasterizer) addEdge(p0, p1 vec.Vec2) {
 		return
 	}
 
+	if len(r.planes) > 0 {
+		r.addPlaneClippedEdge(x0, y0, x1, y1, 0)
+		return
+	}
+	r.addDeviceEdge(x0, y0, x1, y1)
+}
+
+// addDeviceEdge clips a finite device-space edge to the clip rectangle and
+// appends the result to the edge list.
+//
+// Clipping bounds every later stage by the clip size, whatever the input
+// coordinates: the edge is trimmed to the clip's vertical extent, the part
+// to the right of the clip is dropped (it contributes to no pixel inside
+// the clip), and the part to the left is replaced by a vertical edge one
+// pixel left of the clip, which carries the same winding contribution.
+func (r *Rasterizer) addDeviceEdge(x0, y0, x1, y1 float64) {
 	dy := y1 - y0
 	if dy > -horizontalEdgeThreshold && dy < horizontalEdgeThreshold {
 		return

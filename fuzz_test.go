@@ -104,5 +104,19 @@ func FuzzRasterize(f *testing.F) {
 		r.Dash = dash
 		r.DashPhase = phase
 		r.Stroke(iter, emit)
+
+		// again, clipped to a triangle taken from the end of the input
+		if len(data) >= 6 {
+			coord := func(b byte) float64 { return float64(b)/255*300 - 50 }
+			tail := data[len(data)-6:]
+			r.ClipPlanes = ConvexClip(
+				vec.Vec2{X: coord(tail[0]), Y: coord(tail[1])},
+				vec.Vec2{X: coord(tail[2]), Y: coord(tail[3])},
+				vec.Vec2{X: coord(tail[4]), Y: coord(tail[5])},
+			)
+			r.FillNonZero(iter, emit)
+			r.FillEvenOdd(iter, emit)
+			r.Stroke(iter, emit)
+		}
 	})
 }

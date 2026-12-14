@@ -78,6 +78,20 @@ The part inside the clip is kept unchanged.
 
 The split points are computed from the fraction of the way along the edge, which lies between 0 and 1, and not from the slope dx/dy, which overflows for nearly horizontal edges and underflows for nearly vertical ones. Where a coordinate of the edge exceeds 2³² in magnitude, the split point is computed exactly and rounded only once: a point inside the clip can be a small difference of huge coordinates, and float64 arithmetic loses it.
 
+#### Clip Half-Planes
+
+Optionally, the output is further restricted to a convex region, given as the intersection of closed half-planes in device space. Only the part of each pixel inside the region then counts: the signed area which §3 accumulates for the pixel is that of its part inside the region, before the fill rule is applied. Where the shape does not overlap itself, the coverage of a pixel is therefore the area of its part inside both the shape and the region. A shape drawn once for each of several regions which do not overlap, such as the cells of a tiling pattern, therefore adds up exactly at the pixels a region boundary splits: multiplying the coverage of the shape by that of the region instead would get a² + (1−a)² < 1 where the edges of the shape coincide with the boundary.
+
+Each device-space edge is clipped first to the clip rectangle grown by one pixel on each side, then to the half-planes in turn, and finally to the clip rectangle as described above. For the grown rectangle and each half-plane, the edge is split where it crosses the boundary line, and the part outside is replaced by its orthogonal projection onto that line. This is exact:
+
+- The projection is continuous and fixes every point of the half-plane, so closed contours stay closed.
+- The straight-line homotopy from a point outside to its projection stays outside the half-plane until its end on the boundary, so it never passes over an interior point. The winding number of the contours about every interior point is therefore unchanged, under either fill rule, and the projected parts enclose no area outside.
+- Applying the projections one half-plane after another preserves the winding number about every point inside all of them.
+
+This gives the signed area stated above, and the clip rectangle treats the projected edges like any others. No contour context is needed, so the same step serves fill paths and stroke outlines (§6), after flattening and stroke expansion.
+
+The grown rectangle R comes first because projecting onto an axis-aligned line sets one coordinate and keeps the other, with split points found as above, so this is safe for any finite coordinates. It confines the edges to R. If a half-plane does not meet R, the region misses the clip and nothing is drawn. Otherwise each half-plane H contains a point q of R. Clipping against H maps each point p to its nearest point p′ in H; this map does not increase distances and fixes q, so dist(p′, R) ≤ |p′ − q| ≤ |p − q| ≤ dist(p, R) + diam(R). Each half-plane thus moves the edges at most the diagonal of R further from R, and the coordinates the half-planes see stay within a small multiple of the clip size. Their distances and crossings are therefore computed in plain float64 arithmetic. Without the check for a half-plane missing R, the edges could be projected far away and back, and float64 rounding at the distant line would leave spurious coverage inside the clip.
+
 ---
 
 ## 3. Core Algorithm: Signed-Area Coverage Accumulation

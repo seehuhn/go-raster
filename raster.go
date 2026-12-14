@@ -30,6 +30,16 @@ type Rasterizer struct {
 	// If the rectangle is empty it produces no output.
 	Clip image.Rectangle
 
+	// ClipPlanes, if not empty, restricts the output further, to the
+	// intersection of these half-planes, which is convex.  Only the part of
+	// each pixel inside this region counts towards its coverage, for fills
+	// and strokes alike.  Where the shape does not overlap itself, the
+	// coverage of a pixel is the area of its part inside both the shape and
+	// the region, so shapes drawn into regions which do not overlap add up
+	// exactly where a pixel is split between two regions.  See [ConvexClip]
+	// for a convex polygon.
+	ClipPlanes []HalfPlane
+
 	// Flatness controls curve approximation accuracy in device pixels.
 	// Typical values: 0.25–1.0. Must be positive.
 	Flatness float64
@@ -79,9 +89,10 @@ type Rasterizer struct {
 	subpathClosed    []bool          // whether each subpath is closed
 	degeneratePoints []vec.Vec2      // degenerate subpaths (no orientation)
 
-	// Edge collection state (used by collectEdges/addEdge)
-	edgeBBoxFirst bool    // true if no edges added yet
-	edgeDevXMin   float64 // bounding box in device space
+	// Edge collection state (used by collectPathEdges, collectStrokeEdges and addEdge)
+	planes        []clipPlane // the clip half-planes, see preparePlanes
+	edgeBBoxFirst bool        // true if no edges added yet
+	edgeDevXMin   float64     // bounding box in device space
 	edgeDevXMax   float64
 	edgeDevYMin   float64
 	edgeDevYMax   float64
@@ -153,7 +164,7 @@ const (
 
 // fill is the internal implementation shared by FillNonZero and FillEvenOdd.
 func (r *Rasterizer) fill(p path.Path, rule fillRule, emit func(y, xMin int, coverage []float32)) {
-	if r.Clip.Empty() {
+	if r.Clip.Empty() || !r.preparePlanes() {
 		return // skip flattening and edge collection when nothing can be emitted
 	}
 

@@ -16,7 +16,7 @@ import (
 // MiterLimit, Dash, and DashPhase. The emit callback receives coverage
 // row-by-row; its slice argument is valid only during the call.
 func (r *Rasterizer) Stroke(p path.Path, emit func(y, xMin int, coverage []float32)) {
-	if r.Clip.Empty() {
+	if r.Clip.Empty() || !r.preparePlanes() {
 		return // skip flattening and edge collection when nothing can be emitted
 	}
 
